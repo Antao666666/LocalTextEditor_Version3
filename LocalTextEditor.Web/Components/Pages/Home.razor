@@ -135,11 +135,11 @@
 	@if (IsSearchOpen)
 	{
 		<div class="search-panel">
-			<input @ref="SearchInput" @bind="SearchQuery" @bind:event="oninput" @bind:after="SearchChangedAsync" @onkeydown="HandleSearchKeyDown" placeholder="Найти в документе..." aria-label="Поиск" />
+			<input @ref="SearchInput" @bind="SearchQuery" @bind:event="oninput" @onkeydown="HandleSearchKeyDown" placeholder="Найти в документе..." aria-label="Поиск" />
 			<span class="search-count">@SearchCounter</span>
 			<button @onclick="PreviousMatchAsync" title="Предыдущее совпадение">↑</button>
 			<button @onclick="NextMatchAsync" title="Следующее совпадение">↓</button>
-			<label class="case-toggle" title="Учитывать регистр"><input type="checkbox" @bind="CaseSensitive" @bind:after="SearchChangedAsync" /> Аа</label>
+			<label class="case-toggle" title="Учитывать регистр"><input type="checkbox" @bind="CaseSensitive" /> Аа</label>
 			<button class="close-button" @onclick="CloseSearch" title="Закрыть поиск">×</button>
 		</div>
 	}
@@ -202,7 +202,9 @@
 	private bool IsMenuOpen { get; set; }
 	private bool IsSearchOpen { get; set; }
 	private string SearchQuery { get; set; } = string.Empty;
+	private string ConfirmedSearchQuery { get; set; } = string.Empty;
 	private bool CaseSensitive { get; set; }
+	private bool ConfirmedCaseSensitive { get; set; }
 	private int SearchMatchIndex { get; set; } = -1;
 	private ElementReference SearchInput;
 	private ElementReference EditorElement;
@@ -229,23 +231,23 @@
 	private int UndoCount => _undoHistory.Count;
 	private string StatusClass => ExternalChangePending ? "danger" : HasUnsavedChanges ? "dirty" : "ready";
 	private int LineCount => string.IsNullOrEmpty(EditorText) ? 1 : EditorText.Split('\n').Length;
-	private string SearchCounter => SearchMatches.Count == 0 || string.IsNullOrEmpty(SearchQuery)
-		? (string.IsNullOrEmpty(SearchQuery) ? string.Empty : "Не найдено")
+	private string SearchCounter => SearchMatches.Count == 0 || string.IsNullOrEmpty(ConfirmedSearchQuery)
+		? (string.IsNullOrEmpty(ConfirmedSearchQuery) ? string.Empty : "Не найдено")
 		: $"{SearchMatchIndex + 1} из {SearchMatches.Count}";
 	private List<int> SearchMatches
 	{
 		get
 		{
 			var matches = new List<int>();
-			if (string.IsNullOrEmpty(SearchQuery))
+			if (string.IsNullOrEmpty(ConfirmedSearchQuery))
 				return matches;
 
-			StringComparison comparison = CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+			StringComparison comparison = ConfirmedCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 			int position = 0;
-			while ((position = EditorText.IndexOf(SearchQuery, position, comparison)) >= 0)
+			while ((position = EditorText.IndexOf(ConfirmedSearchQuery, position, comparison)) >= 0)
 			{
 				matches.Add(position);
-				position += SearchQuery.Length;
+				position += ConfirmedSearchQuery.Length;
 			}
 
 			return matches;
@@ -347,7 +349,7 @@
 		IsSearchOpen = true;
 		await InvokeAsync(StateHasChanged);
 		if (CanUseJavaScript)
-			await JS.InvokeVoidAsync("localTextEditor.focusElement", SearchInput);
+			await JS.InvokeVoidAsync("localTextEditor.focusElement");
 	}
 
 	private void CloseSearch()
@@ -358,6 +360,8 @@
 
 	private async Task SearchChangedAsync()
 	{
+		ConfirmedSearchQuery = SearchQuery;
+		ConfirmedCaseSensitive = CaseSensitive;
 		SearchMatchIndex = SearchMatches.Count > 0 ? 0 : -1;
 		await SelectSearchMatchAsync();
 	}
@@ -384,13 +388,18 @@
 			return;
 
 		int start = SearchMatches[SearchMatchIndex];
-		await JS.InvokeVoidAsync("localTextEditor.selectText", EditorElement, start, SearchQuery.Length);
+		await JS.InvokeVoidAsync("localTextEditor.selectText", EditorElement, start, ConfirmedSearchQuery.Length);
 	}
 
 	private async Task HandleSearchKeyDown(KeyboardEventArgs args)
 	{
 		if (args.Key == "Enter")
-			await NextMatchAsync();
+		{
+			if (!string.Equals(SearchQuery, ConfirmedSearchQuery, StringComparison.Ordinal) || CaseSensitive != ConfirmedCaseSensitive)
+				await SearchChangedAsync();
+			else
+				await NextMatchAsync();
+		}
 		else if (args.Key == "Escape")
 			CloseSearch();
 	}
