@@ -113,7 +113,13 @@ window.localTextEditor = (() => {
         },
 
         focusElement: (element) => {
-            element?.focus();
+            const target = element && typeof element.focus === "function"
+                ? element
+                : document.querySelector('.search-panel input[aria-label="Поиск"]');
+
+            if (target && typeof target.focus === "function") {
+                target.focus();
+            }
         },
 
         getEditorText: (element) => {
@@ -149,19 +155,26 @@ window.localTextEditor = (() => {
         },
 
         selectText: (element, start, length) => {
-            if (!element) {
+            const editor = element && typeof element.getBoundingClientRect === "function"
+                ? element
+                : document.querySelector(".rich-text-editor");
+            if (!editor) {
                 return;
             }
 
-            element.focus();
-            const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+            const walker = document.createTreeWalker(editor, NodeFilter.SHOW_ALL);
             const nodes = [];
             let current;
             let offset = 0;
             while ((current = walker.nextNode())) {
-                const end = offset + current.nodeValue.length;
-                nodes.push({ node: current, start: offset, end });
-                offset = end;
+                if (current.nodeType === Node.TEXT_NODE) {
+                    const end = offset + current.nodeValue.length;
+                    nodes.push({ node: current, start: offset, end });
+                    offset = end;
+                }
+                else if (current.nodeName === "BR") {
+                    offset += 1;
+                }
             }
 
             const startNode = nodes.find(item => start >= item.start && start <= item.end);
@@ -178,10 +191,10 @@ window.localTextEditor = (() => {
             selection.removeAllRanges();
             selection.addRange(range);
 
-            const editorRect = element.getBoundingClientRect();
+            const editorRect = editor.getBoundingClientRect();
             const selectionRect = range.getBoundingClientRect();
             if (selectionRect.top < editorRect.top || selectionRect.bottom > editorRect.bottom) {
-                element.scrollTop += selectionRect.top - editorRect.top - editorRect.height / 3;
+                editor.scrollTop += selectionRect.top - editorRect.top - editorRect.height / 3;
             }
         },
 
