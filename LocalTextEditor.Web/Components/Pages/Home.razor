@@ -1,0 +1,1052 @@
+@page "/"
+@rendermode InteractiveServer
+@implements IAsyncDisposable
+
+@using LocalTextEditor.Models
+@using LocalTextEditor.Services
+@inject IJSRuntime JS
+
+<PageTitle>LocalTextEditor</PageTitle>
+
+<div class="editor-shell">
+	<header class="editor-header">
+		<div>
+			<p class="eyebrow">ЛОКАЛЬНЫЙ ВЕБ-РЕДАКТОР</p>
+			<h1>LocalTextEditor</h1>
+			<p class="subtitle">Редактирование файла с локальным кэшированием и контролем изменений</p>
+		</div>
+		<div class="header-actions">
+			<span class="status-pill @StatusClass">@StatusText</span>
+			<button class="info-button" @onclick="ToggleInfo" aria-label="Информация" title="Справка">i</button>
+		</div>
+	</header>
+
+	<section class="toolbar" aria-label="Панель инструментов">
+		<div class="toolbar-group history-group">
+			<button class="icon-button" @onclick="UndoAsync" disabled="@(!CanUndo)" title="Отменить">↶</button>
+			<button class="icon-button" @onclick="RedoAsync" disabled="@(!CanRedo)" title="Повторить">↷</button>
+			<span class="history-hint">История: @UndoCount из 10</span>
+		</div>
+		<label>
+			<span>Шрифт</span>
+			<select @bind="EditorFontFamily" @bind:after="SaveEditorSettingsAsync">
+				<option value="Consolas, 'Courier New', monospace">Consolas</option>
+				<option value="'Cascadia Code', Consolas, monospace">Cascadia Code</option>
+				<option value="'Courier New', monospace">Courier New</option>
+				<option value="Arial, sans-serif">Arial</option>
+				<option value="Tahoma, sans-serif">Tahoma</option>
+				<option value="Verdana, sans-serif">Verdana</option>
+				<option value="Georgia, serif">Georgia</option>
+				<option value="'Times New Roman', serif">Times New Roman</option>
+			</select>
+		</label>
+		<label>
+			<span>Размер</span>
+			<select @bind="EditorFontSize" @bind:after="SaveEditorSettingsAsync">
+				<option value="10px">10 px</option>
+				<option value="12px">12 px</option>
+				<option value="14px">14 px</option>
+				<option value="16px">16 px</option>
+				<option value="18px">18 px</option>
+				<option value="20px">20 px</option>
+				<option value="24px">24 px</option>
+				<option value="28px">28 px</option>
+			</select>
+		</label>
+		<div class="text-format-group" aria-label="Форматирование выделения">
+			<button class="format-button format-bold" @onmousedown:preventDefault="true" @onclick="ToggleBoldAsync" title="Жирный">Ж</button>
+			<button class="format-button format-italic" @onmousedown:preventDefault="true" @onclick="ToggleItalicAsync" title="Курсив">К</button>
+			<div class="color-palette" aria-label="Цвет текста">
+				@foreach (string color in TextColors)
+				{
+					<button class="color-swatch" style="background-color: @color" @onmousedown:preventDefault="true" @onclick="() => ApplyTextColorAsync(color)" title="Цвет текста @color" aria-label="Цвет текста @color"></button>
+				}
+
+			</div>
+		</div>
+		<div class="alignment-group" aria-label="Выравнивание текста">
+			<button class="@(TextAlignment == "left" ? "selected" : "")" @onclick='() => SetTextAlignmentAsync("left")' title="По левому краю">≡</button>
+			<button class="@(TextAlignment == "center" ? "selected" : "")" @onclick='() => SetTextAlignmentAsync("center")' title="По центру">☰</button>
+			<button class="@(TextAlignment == "right" ? "selected" : "")" @onclick='() => SetTextAlignmentAsync("right")' title="По правому краю">≡</button>
+			<button class="@(TextAlignment == "justify" ? "selected" : "")" @onclick='() => SetTextAlignmentAsync("justify")' title="По ширине">☷</button>
+		</div>
+		<div class="toolbar-menu-container">
+			<button class="more-button" @onclick="ToggleMenu" aria-label="Дополнительное меню" title="Дополнительное меню">⋮</button>
+			@if (IsMenuOpen)
+			{
+				<div class="toolbar-menu">
+					<button @onclick="OpenSearchAsync">Найти <span>Ctrl+F</span></button>
+					<label class="menu-toggle"><span>Перенос строк</span><input type="checkbox" @bind="WordWrap" @bind:after="SaveEditorSettingsAsync" /></label>
+					<button @onclick="ResetEditorSettingsAsync">Сбросить вид</button>
+					<button @onclick="OpenWithConfirmationAsync">Открыть файл</button>
+					<button @onclick="SaveAsync" disabled="@(!CanSave)">Сохранить</button>
+					<button @onclick="SaveAsAsync" disabled="@(!CanSave)">Сохранить как</button>
+					<button @onclick="DownloadAsync" disabled="@(!CanDownload)">Скачать</button>
+					<button @onclick="NewDocumentWithConfirmationAsync">Новый документ</button>
+				</div>
+			}
+
+	@if (ExternalChangePending)
+	{
+		<div class="notice warning">
+			<strong>Файл изменён вне приложения.</strong>
+			Сохранение заблокировано до выбора действия в окне подтверждения.
+		</div>
+	}
+		</div>
+	</section>
+
+	@if (!string.IsNullOrWhiteSpace(ErrorText))
+	{
+		<div class="notice error"><strong>Ошибка:</strong> @ErrorText</div>
+	}
+
+	@if (ShowSaveConfirmation)
+	{
+		<div class="modal-backdrop" @onclick="CancelSaveConfirmation">
+			<section class="save-confirmation-modal" @onclick:stopPropagation="true" role="dialog" aria-modal="true" aria-labelledby="save-confirmation-title">
+				<h2 id="save-confirmation-title">@(ExternalChangePending ? "Файл изменён вне приложения" : "Есть несохранённые изменения")</h2>
+				<p>@(ExternalChangePending ? "Открытый файл был изменён в другой программе. Выберите, что сделать с текущей версией редактора." : "В текущем документе есть несохранённые изменения. Если их не сохранить, они будут потеряны.")</p>
+				<div class="save-confirmation-actions">
+					<button class="primary" @onclick="SaveAndContinueAsync">Сохранить</button>
+					<button @onclick="DiscardAndContinueAsync">Не сохранять</button>
+					<button @onclick="CancelSaveConfirmation">Отмена</button>
+				</div>
+			</section>
+		</div>
+	}
+
+	@if (CacheAvailable)
+	{
+		<div class="notice cache-notice">
+			<span>Найден локальный кэш@(string.IsNullOrWhiteSpace(CachedPath) ? "." : $" для файла {CachedPath}").</span>
+			<button @onclick="RestoreCacheAsync">Восстановить</button>
+			<button class="link-button" @onclick="DismissCache">Скрыть</button>
+		</div>
+	}
+
+	@if (HasFile && !HasActiveFileHandle)
+	{
+		<div class="notice warning">
+			Кэш восстановлен, но доступ к файлу браузером не сохранён. Откройте файл заново для сравнения и сохранения обратно.
+		</div>
+	}
+
+	@if (IsSearchOpen)
+	{
+		<div class="search-panel">
+			<input @ref="SearchInput" @bind="SearchQuery" @bind:event="oninput" @bind:after="SearchChangedAsync" @onkeydown="HandleSearchKeyDown" placeholder="Найти в документе..." aria-label="Поиск" />
+			<span class="search-count">@SearchCounter</span>
+			<button @onclick="PreviousMatchAsync" title="Предыдущее совпадение">↑</button>
+			<button @onclick="NextMatchAsync" title="Следующее совпадение">↓</button>
+			<label class="case-toggle" title="Учитывать регистр"><input type="checkbox" @bind="CaseSensitive" @bind:after="SearchChangedAsync" /> Аа</label>
+			<button class="close-button" @onclick="CloseSearch" title="Закрыть поиск">×</button>
+		</div>
+	}
+
+	<section class="editor-card">
+		<div class="editor-meta">
+			<span>@(HasDocument ? FileName : "Новый документ")</span>
+			<span>@EditorText.Length символов · @GetLineCountText()@if (LastCacheTime is not null) { <span class="cache-indicator"> · Кэш: @LastCacheTime.Value.ToLocalTime().ToString("HH:mm:ss")</span> }</span>
+		</div>
+			<div class="text-editor rich-text-editor"
+				 style="font-family: @EditorFontFamily; font-size: @EditorFontSize; text-align: @TextAlignment; white-space: @(WordWrap ? "pre-wrap" : "pre");"
+				 @ref="EditorElement"
+				 @oninput="EditorInputAsync"
+				 contenteditable="true"
+				 role="textbox"
+				 aria-multiline="true"
+				 spellcheck="false"
+				 data-placeholder="Откройте локальный файл или начните вводить текст..."></div>
+	</section>
+	@if (ShowInfo)
+	{
+		<div class="modal-backdrop" @onclick="ToggleInfo">
+			<section class="info-modal" @onclick:stopPropagation="true" role="dialog" aria-modal="true" aria-labelledby="info-title">
+				<div class="section-heading"><h2 id="info-title">Справка редактора</h2><button class="close-button" @onclick="ToggleInfo">×</button></div>
+				<h3>Горячие клавиши</h3>
+				<ul>
+					<li><kbd>Ctrl</kbd> + <kbd>O</kbd> — открыть файл</li>
+					<li><kbd>Ctrl</kbd> + <kbd>S</kbd> — сохранить файл</li>
+					<li><kbd>Ctrl</kbd> + <kbd>F</kbd> — открыть поиск</li>
+					<li><kbd>Ctrl</kbd> + <kbd>Z</kbd> — отменить действие</li>
+					<li><kbd>Ctrl</kbd> + <kbd>Y</kbd> — повторить действие</li>
+				</ul>
+				<h3>Локальный кэш и синхронизация</h3>
+				<p>Изменения автоматически сохраняются в локальный кэш браузера. При следующем запуске кэш можно восстановить. Для открытого файла редактор периодически проверяет изменения на диске и блокирует сохранение при конфликте, пока версии не будут синхронизированы.</p>
+			</section>
+		</div>
+	}
+</div>
+
+@code {
+	private string FileName { get; set; } = string.Empty;
+	private string EditorText { get; set; } = string.Empty;
+	private string LastSavedText { get; set; } = string.Empty;
+	private string LastKnownFileHash { get; set; } = string.Empty;
+	private string StatusText { get; set; } = "Готово";
+	private string ErrorText { get; set; } = string.Empty;
+	private string CachedPath { get; set; } = string.Empty;
+	private DateTime? LastCacheTime { get; set; }
+	private bool ExternalChangePending { get; set; }
+	private bool CacheAvailable { get; set; }
+	private bool ShowSaveConfirmation { get; set; }
+	private bool _disposed;
+	private bool _browserRendered;
+	private bool _hasActiveFileHandle;
+	private string EditorFontFamily { get; set; } = "Consolas, 'Courier New', monospace";
+	private string EditorFontSize { get; set; } = "16px";
+	private string TextAlignment { get; set; } = "left";
+	private bool WordWrap { get; set; } = true;
+	private bool ShowInfo { get; set; }
+	private bool IsMenuOpen { get; set; }
+	private bool IsSearchOpen { get; set; }
+	private string SearchQuery { get; set; } = string.Empty;
+	private bool CaseSensitive { get; set; }
+	private int SearchMatchIndex { get; set; } = -1;
+	private ElementReference SearchInput;
+	private ElementReference EditorElement;
+	private static readonly string[] TextColors = ["#172033", "#d92d20", "#1570ef", "#12b76a", "#f79009", "#7f56d9"];
+	private DotNetObjectReference<Home>? _dotNetReference;
+	private readonly List<string> _undoHistory = new();
+	private readonly List<string> _redoHistory = new();
+	private string _lastHistoryText = string.Empty;
+	private bool _isApplyingHistory;
+	private CancellationTokenSource? _cacheDebounceCts;
+	private Timer? _externalCheckTimer;
+	private readonly SemaphoreSlim _externalCheckGate = new(1, 1);
+	private PendingAction _pendingAction;
+	private bool _allowExternalOverwrite;
+
+	private bool HasFile => !string.IsNullOrWhiteSpace(FileName);
+	private bool HasDocument => HasFile;
+	private bool HasActiveFileHandle => HasFile && _hasActiveFileHandle;
+	private bool CanSave => true;
+	private bool CanDownload => HasFile || !string.IsNullOrEmpty(EditorText);
+	private bool HasUnsavedChanges => EditorText != LastSavedText;
+	private bool CanUndo => _undoHistory.Count > 0;
+	private bool CanRedo => _redoHistory.Count > 0;
+	private int UndoCount => _undoHistory.Count;
+	private string StatusClass => ExternalChangePending ? "danger" : HasUnsavedChanges ? "dirty" : "ready";
+	private int LineCount => string.IsNullOrEmpty(EditorText) ? 1 : EditorText.Split('\n').Length;
+	private string SearchCounter => SearchMatches.Count == 0 || string.IsNullOrEmpty(SearchQuery)
+		? (string.IsNullOrEmpty(SearchQuery) ? string.Empty : "Не найдено")
+		: $"{SearchMatchIndex + 1} из {SearchMatches.Count}";
+	private List<int> SearchMatches
+	{
+		get
+		{
+			var matches = new List<int>();
+			if (string.IsNullOrEmpty(SearchQuery))
+				return matches;
+
+			StringComparison comparison = CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+			int position = 0;
+			while ((position = EditorText.IndexOf(SearchQuery, position, comparison)) >= 0)
+			{
+				matches.Add(position);
+				position += SearchQuery.Length;
+			}
+
+			return matches;
+		}
+	}
+
+	protected override async Task OnAfterRenderAsync(bool firstRender)
+	{
+		if (!firstRender || _browserRendered)
+			return;
+
+		_browserRendered = true;
+
+		try
+		{
+			try
+			{
+				EditorSettings? settings = await JS.InvokeAsync<EditorSettings>("localTextEditor.loadEditorSettings");
+				if (settings is not null)
+				{
+					EditorFontFamily = settings.FontFamily;
+					EditorFontSize = settings.FontSize;
+					TextAlignment = settings.TextAlignment;
+					WordWrap = settings.WordWrap;
+				}
+			}
+			catch (JSException)
+			{
+			}
+
+			await SetEditorContentAsync();
+
+			try
+			{
+				_dotNetReference = DotNetObjectReference.Create(this);
+				await JS.InvokeVoidAsync("localTextEditor.registerKeyboardShortcuts", _dotNetReference);
+			}
+			catch (JSException)
+			{
+				_dotNetReference?.Dispose();
+				_dotNetReference = null;
+			}
+
+			CacheData? cache = await LoadCacheAsync();
+			if (cache is not null && (!string.IsNullOrEmpty(cache.Text) || !string.IsNullOrEmpty(cache.DocumentPath)))
+			{
+				CacheAvailable = true;
+				CachedPath = cache.DocumentPath;
+				LastCacheTime = cache.SavedAtUtc;
+				await InvokeAsync(StateHasChanged);
+			}
+		}
+		catch (JSDisconnectedException)
+		{
+		}
+		catch (InvalidOperationException)
+		{
+		}
+		catch (JSException ex)
+		{
+			ErrorText = $"Не удалось загрузить локальный кэш: {ex.Message}";
+			await InvokeAsync(StateHasChanged);
+		}
+	}
+
+	private async Task SaveEditorSettingsAsync()
+	{
+		if (!CanUseJavaScript)
+			return;
+
+		await JS.InvokeVoidAsync(
+			"localTextEditor.saveEditorSettings",
+			new EditorSettings
+			{
+				FontFamily = EditorFontFamily,
+				FontSize = EditorFontSize,
+				TextAlignment = TextAlignment,
+				WordWrap = WordWrap
+			});
+	}
+
+	private async Task ResetEditorSettingsAsync()
+	{
+		EditorFontFamily = "Consolas, 'Courier New', monospace";
+		EditorFontSize = "16px";
+		TextAlignment = "left";
+		WordWrap = true;
+		IsMenuOpen = false;
+		await SaveEditorSettingsAsync();
+	}
+
+	private void ToggleInfo() => ShowInfo = !ShowInfo;
+
+	private void ToggleMenu() => IsMenuOpen = !IsMenuOpen;
+
+	private async Task OpenSearchAsync()
+	{
+		IsMenuOpen = false;
+		IsSearchOpen = true;
+		await InvokeAsync(StateHasChanged);
+		if (CanUseJavaScript)
+			await JS.InvokeVoidAsync("localTextEditor.focusElement", SearchInput);
+	}
+
+	private void CloseSearch()
+	{
+		IsSearchOpen = false;
+		SearchMatchIndex = -1;
+	}
+
+	private async Task SearchChangedAsync()
+	{
+		SearchMatchIndex = SearchMatches.Count > 0 ? 0 : -1;
+		await SelectSearchMatchAsync();
+	}
+
+	private async Task PreviousMatchAsync()
+	{
+		if (SearchMatches.Count == 0)
+			return;
+		SearchMatchIndex = (SearchMatchIndex - 1 + SearchMatches.Count) % SearchMatches.Count;
+		await SelectSearchMatchAsync();
+	}
+
+	private async Task NextMatchAsync()
+	{
+		if (SearchMatches.Count == 0)
+			return;
+		SearchMatchIndex = (SearchMatchIndex + 1) % SearchMatches.Count;
+		await SelectSearchMatchAsync();
+	}
+
+	private async Task SelectSearchMatchAsync()
+	{
+		if (!CanUseJavaScript || SearchMatches.Count == 0 || SearchMatchIndex < 0)
+			return;
+
+		int start = SearchMatches[SearchMatchIndex];
+		await JS.InvokeVoidAsync("localTextEditor.selectText", EditorElement, start, SearchQuery.Length);
+	}
+
+	private async Task HandleSearchKeyDown(KeyboardEventArgs args)
+	{
+		if (args.Key == "Enter")
+			await NextMatchAsync();
+		else if (args.Key == "Escape")
+			CloseSearch();
+	}
+
+	private async Task SetTextAlignmentAsync(string alignment)
+	{
+		TextAlignment = alignment;
+		await SaveEditorSettingsAsync();
+	}
+
+	private async Task EditorInputAsync()
+	{
+		if (!CanUseJavaScript)
+			return;
+
+		EditorText = await JS.InvokeAsync<string>("localTextEditor.getEditorText", EditorElement);
+		await EditorChanged();
+	}
+
+	private async Task SetEditorContentAsync()
+	{
+		if (CanUseJavaScript)
+			await JS.InvokeVoidAsync("localTextEditor.setEditorContent", EditorElement, EditorText);
+	}
+
+	private async Task ApplyFormattingAsync(string command, string? value = null)
+	{
+		if (!CanUseJavaScript)
+			return;
+
+		await JS.InvokeVoidAsync("localTextEditor.formatSelection", EditorElement, command, value);
+		EditorText = await JS.InvokeAsync<string>("localTextEditor.getEditorText", EditorElement);
+		await EditorChanged();
+	}
+
+	private Task ToggleBoldAsync() => ApplyFormattingAsync("bold");
+
+	private Task ToggleItalicAsync() => ApplyFormattingAsync("italic");
+
+	private Task ApplyTextColorAsync(string color) => ApplyFormattingAsync("foreColor", color);
+
+	private string GetLineCountText()
+	{
+		int count = LineCount;
+		int remainder = count % 100;
+		string word = remainder is >= 11 and <= 14 ? "строк" : (count % 10 == 1 ? "строка" : count % 10 is >= 2 and <= 4 ? "строки" : "строк");
+		return $"{count} {word}";
+	}
+
+	[JSInvokable]
+	public async Task HandleShortcut(string key)
+	{
+		if (_disposed)
+			return;
+
+		switch (key.ToLowerInvariant())
+		{
+			case "o":
+				await OpenAsync();
+				break;
+			case "s":
+				await SaveAsync();
+				break;
+			case "f":
+				await OpenSearchAsync();
+				break;
+			case "z":
+				await UndoAsync();
+				break;
+			case "y":
+				await RedoAsync();
+				break;
+		}
+	}
+
+	private async Task OpenAsync()
+	{
+		ClearMessage();
+
+		try
+		{
+			FileData file = await JS.InvokeAsync<FileData>("localTextEditor.openFile");
+			FileName = file.Name;
+			_hasActiveFileHandle = await JS.InvokeAsync<bool>("localTextEditor.hasCurrentFileHandle");
+			EditorText = file.Text;
+			await SetEditorContentAsync();
+			LastSavedText = file.Text;
+			LastKnownFileHash = CacheService.CalculateHash(file.Text);
+			await UpdateBeforeUnloadWarningAsync();
+			ExternalChangePending = false;
+			StatusText = "Документ открыт";
+			StartExternalCheck();
+			await SaveCacheAsync();
+		}
+		catch (JSException ex) when (ex.Message.Contains("AbortError", StringComparison.OrdinalIgnoreCase))
+		{
+			StatusText = "Открытие отменено";
+		}
+		catch (Exception ex)
+		{
+			ShowError("Не удалось открыть локальный файл", ex);
+		}
+	}
+
+	private async Task OpenWithConfirmationAsync()
+	{
+		IsMenuOpen = false;
+		if (HasUnsavedChanges || ExternalChangePending)
+		{
+			_pendingAction = PendingAction.Open;
+			ShowSaveConfirmation = true;
+			return;
+		}
+
+		await OpenAsync();
+	}
+
+	private async Task SaveAsync()
+	{
+		ClearMessage();
+		if (!HasActiveFileHandle)
+		{
+			await SaveAsAsync();
+			return;
+		}
+
+		try
+		{
+			if (ExternalChangePending && !_allowExternalOverwrite)
+			{
+				_pendingAction = PendingAction.None;
+				ShowSaveConfirmation = true;
+				return;
+			}
+
+			bool saved = await JS.InvokeAsync<bool>("localTextEditor.saveCurrentFile", EditorText);
+			if (!saved)
+			{
+				ErrorText = "Не удалось получить разрешение на запись в исходный файл. Используйте «Сохранить как».";
+				return;
+			}
+
+			LastSavedText = EditorText;
+			LastKnownFileHash = CacheService.CalculateHash(EditorText);
+			ExternalChangePending = false;
+			_allowExternalOverwrite = false;
+			await UpdateBeforeUnloadWarningAsync();
+			StatusText = "Файл сохранён на компьютере";
+			await SaveCacheAsync();
+		}
+		catch (Exception ex)
+		{
+			ShowError("Не удалось сохранить файл", ex);
+		}
+	}
+
+	private async Task SaveAsAsync()
+	{
+		try
+		{
+			string suggestedName = string.IsNullOrWhiteSpace(FileName) ? "document.txt" : FileName;
+			FileData file = await JS.InvokeAsync<FileData>(
+				"localTextEditor.saveNewFile",
+				suggestedName,
+				EditorText);
+
+			if (string.IsNullOrWhiteSpace(file.Name))
+			{
+				await DownloadAsync();
+				return;
+			}
+
+			FileName = file.Name;
+			_hasActiveFileHandle = true;
+			LastSavedText = EditorText;
+			LastKnownFileHash = CacheService.CalculateHash(EditorText);
+			await UpdateBeforeUnloadWarningAsync();
+			StatusText = "Файл сохранён как";
+			ExternalChangePending = false;
+			StartExternalCheck();
+			await SaveCacheAsync();
+		}
+		catch (JSException ex) when (ex.Message.Contains("AbortError", StringComparison.OrdinalIgnoreCase))
+		{
+			StatusText = "Сохранение отменено";
+		}
+		catch (Exception ex)
+		{
+			ShowError("Не удалось сохранить файл как", ex);
+		}
+	}
+
+	private async Task DownloadAsync()
+	{
+		if (!CanUseJavaScript)
+			return;
+
+		string name = GetDownloadFileName();
+		try
+		{
+			await JS.InvokeVoidAsync("localTextEditor.downloadFile", name, EditorText);
+			StatusText = "Файл скачан";
+		}
+
+		catch (JSDisconnectedException)
+		{
+		}
+		catch (InvalidOperationException)
+		{
+		}
+		catch (JSException ex)
+		{
+			ShowError("Не удалось скачать файл", ex);
+		}
+	}
+
+	private string GetDownloadFileName()
+	{
+		string sourceName = string.IsNullOrWhiteSpace(FileName) ? "document" : Path.GetFileNameWithoutExtension(FileName);
+		return $"{(string.IsNullOrWhiteSpace(sourceName) ? "document" : sourceName)}.txt";
+	}
+
+	private async Task EditorChanged()
+	{
+		if (!_disposed)
+		{
+			if (!_isApplyingHistory && EditorText != _lastHistoryText)
+			{
+				_undoHistory.Add(_lastHistoryText);
+				if (_undoHistory.Count > 10)
+					_undoHistory.RemoveAt(0);
+
+				_redoHistory.Clear();
+				_lastHistoryText = EditorText;
+			}
+
+			StartCacheTimer();
+			await UpdateBeforeUnloadWarningAsync();
+		}
+	}
+
+	private async Task UndoAsync()
+	{
+		if (!CanUndo)
+			return;
+
+		_isApplyingHistory = true;
+		try
+		{
+			_redoHistory.Add(EditorText);
+			EditorText = _undoHistory[^1];
+			await SetEditorContentAsync();
+			_undoHistory.RemoveAt(_undoHistory.Count - 1);
+			_lastHistoryText = EditorText;
+			StartCacheTimer();
+			await UpdateBeforeUnloadWarningAsync();
+		}
+		finally
+		{
+			_isApplyingHistory = false;
+		}
+	}
+
+	private async Task RedoAsync()
+	{
+		if (!CanRedo)
+			return;
+
+		_isApplyingHistory = true;
+		try
+		{
+			_undoHistory.Add(EditorText);
+			EditorText = _redoHistory[^1];
+			await SetEditorContentAsync();
+			_redoHistory.RemoveAt(_redoHistory.Count - 1);
+			_lastHistoryText = EditorText;
+			StartCacheTimer();
+			await UpdateBeforeUnloadWarningAsync();
+		}
+		finally
+		{
+			_isApplyingHistory = false;
+		}
+	}
+
+	private void ResetHistory()
+	{
+		_undoHistory.Clear();
+		_redoHistory.Clear();
+		_lastHistoryText = EditorText;
+	}
+
+	private async Task NewDocumentAsync()
+	{
+		ClearMessage();
+		FileName = string.Empty;
+		_hasActiveFileHandle = false;
+		EditorText = string.Empty;
+		await SetEditorContentAsync();
+		ResetHistory();
+		LastSavedText = string.Empty;
+		LastKnownFileHash = string.Empty;
+		await UpdateBeforeUnloadWarningAsync();
+		StatusText = "Новый документ";
+		await SaveCacheAsync();
+	}
+
+	private async Task NewDocumentWithConfirmationAsync()
+	{
+		IsMenuOpen = false;
+		if (HasUnsavedChanges || ExternalChangePending)
+		{
+			_pendingAction = PendingAction.NewDocument;
+			ShowSaveConfirmation = true;
+			return;
+		}
+
+		await NewDocumentAsync();
+	}
+
+	private void CancelSaveConfirmation()
+	{
+		ShowSaveConfirmation = false;
+		_pendingAction = PendingAction.None;
+	}
+
+	private async Task SaveAndContinueAsync()
+	{
+		PendingAction action = _pendingAction;
+		_allowExternalOverwrite = true;
+		ShowSaveConfirmation = false;
+		_pendingAction = PendingAction.None;
+		await SaveAsync();
+
+		if (HasUnsavedChanges || ExternalChangePending)
+			return;
+
+		if (action == PendingAction.Open)
+			await OpenAsync();
+		else if (action == PendingAction.NewDocument)
+			await NewDocumentAsync();
+		else if (action == PendingAction.RestoreCache)
+			StatusText = "Восстановленный документ готов к работе";
+	}
+
+	private async Task DiscardAndContinueAsync()
+	{
+		PendingAction action = _pendingAction;
+		ShowSaveConfirmation = false;
+		_pendingAction = PendingAction.None;
+		ExternalChangePending = false;
+		_allowExternalOverwrite = false;
+
+		if (action == PendingAction.Open)
+			await OpenAsync();
+		else if (action == PendingAction.NewDocument)
+			await NewDocumentAsync();
+		else if (action == PendingAction.RestoreCache)
+			StatusText = "Восстановленные изменения оставлены в редакторе";
+	}
+
+	private async Task SaveCacheAsync()
+	{
+		if (!CanUseJavaScript)
+			return;
+
+		try
+		{
+			CacheData data = new()
+			{
+				DocumentPath = FileName,
+				Text = EditorText,
+				BaseFileHash = LastKnownFileHash
+			};
+
+			await JS.InvokeVoidAsync("localTextEditor.saveCache", data);
+			LastCacheTime = DateTime.UtcNow;
+			CacheAvailable = false;
+			StartCacheTimer();
+		}
+
+		catch (JSDisconnectedException)
+		{
+		}
+		catch (InvalidOperationException)
+		{
+		}
+		catch (JSException ex)
+		{
+			ShowError("Ошибка сохранения локального кэша", ex);
+		}
+	}
+
+	private void StartExternalCheck()
+	{
+		StopExternalCheck();
+		_externalCheckTimer = new Timer(
+			_ => _ = CheckExternalChangeAsync(),
+			null,
+			1000,
+			1500);
+	}
+
+	private async Task CheckExternalChangeAsync()
+	{
+		if (_disposed || !HasActiveFileHandle || ExternalChangePending || !_externalCheckGate.Wait(0))
+			return;
+
+		try
+		{
+			FileData file = await JS.InvokeAsync<FileData>("localTextEditor.readCurrentFile");
+			if (CacheService.CalculateHash(file.Text) != LastKnownFileHash)
+			{
+				ExternalChangePending = true;
+				StatusText = "Файл изменён извне";
+				await InvokeAsync(StateHasChanged);
+			}
+		}
+		catch (JSDisconnectedException)
+		{
+		}
+		catch (InvalidOperationException)
+		{
+		}
+		catch (Exception ex)
+		{
+			await ReportErrorAsync($"Не удалось проверить изменения файла: {ex.Message}");
+		}
+		finally
+		{
+			_externalCheckGate.Release();
+		}
+	}
+
+	private void StopExternalCheck()
+	{
+		_externalCheckTimer?.Dispose();
+		_externalCheckTimer = null;
+	}
+
+	private async Task<CacheData?> LoadCacheAsync()
+	{
+		if (!CanUseJavaScript)
+			return null;
+
+		try
+		{
+			return await JS.InvokeAsync<CacheData?>("localTextEditor.loadCache");
+		}
+		catch (JSDisconnectedException)
+		{
+			return null;
+		}
+		catch (InvalidOperationException)
+		{
+			return null;
+		}
+	}
+
+	private async Task RestoreCacheAsync()
+	{
+		ClearMessage();
+
+		try
+		{
+			CacheData? cache = await LoadCacheAsync();
+			if (cache is null)
+			{
+				StatusText = "Локальный кэш не найден";
+				return;
+			}
+
+			FileName = cache.DocumentPath;
+			_hasActiveFileHandle = false;
+			EditorText = cache.Text;
+			await SetEditorContentAsync();
+			ResetHistory();
+			LastSavedText = string.Empty;
+			LastKnownFileHash = cache.BaseFileHash;
+			await UpdateBeforeUnloadWarningAsync();
+			CacheAvailable = false;
+			_pendingAction = PendingAction.RestoreCache;
+			ShowSaveConfirmation = true;
+			StatusText = "Документ восстановлен из кэша — требуется подтверждение";
+		}
+		catch (Exception ex)
+		{
+			ShowError("Не удалось восстановить кэш", ex);
+		}
+	}
+
+	private void StartCacheTimer()
+	{
+		_cacheDebounceCts?.Cancel();
+		_cacheDebounceCts?.Dispose();
+
+		CancellationTokenSource cancellation = new();
+		_cacheDebounceCts = cancellation;
+		_ = DebounceCacheAsync(cancellation.Token);
+	}
+
+	private async Task DebounceCacheAsync(CancellationToken cancellationToken)
+	{
+		try
+		{
+			await Task.Delay(800, cancellationToken);
+
+			if (!cancellationToken.IsCancellationRequested && !_disposed)
+				await InvokeAsync(AutoSaveCacheAsync);
+		}
+		catch (OperationCanceledException)
+		{
+		}
+		catch (JSDisconnectedException)
+		{
+		}
+		catch (InvalidOperationException)
+		{
+		}
+	}
+
+	private async Task AutoSaveCacheAsync()
+	{
+		if (_disposed || !HasUnsavedChanges)
+			return;
+
+		try
+		{
+			CacheData data = new()
+			{
+				DocumentPath = FileName,
+				Text = EditorText,
+				BaseFileHash = LastKnownFileHash
+			};
+			await JS.InvokeVoidAsync("localTextEditor.saveCache", data);
+			LastCacheTime = DateTime.UtcNow;
+			await InvokeAsync(StateHasChanged);
+		}
+		catch (JSDisconnectedException)
+		{
+		}
+		catch (InvalidOperationException)
+		{
+		}
+		catch (JSException ex)
+		{
+			await ReportErrorAsync($"Не удалось сохранить кэш: {ex.Message}");
+		}
+		catch (Exception ex)
+		{
+			await ReportErrorAsync($"Не удалось сохранить кэш: {ex.Message}");
+		}
+	}
+
+	private async Task ReportErrorAsync(string message)
+	{
+		if (_disposed)
+			return;
+
+		try
+		{
+			await InvokeAsync(() =>
+			{
+				ErrorText = message;
+				StatusText = "Ошибка операции";
+				StateHasChanged();
+			});
+		}
+		catch (JSDisconnectedException)
+		{
+		}
+		catch (InvalidOperationException)
+		{
+		}
+	}
+
+	private async Task UpdateBeforeUnloadWarningAsync()
+	{
+		if (!CanUseJavaScript)
+			return;
+
+		try
+		{
+			await JS.InvokeVoidAsync(
+				"localTextEditor.setBeforeUnloadWarning",
+				HasUnsavedChanges);
+		}
+		catch (JSDisconnectedException)
+		{
+		}
+		catch (InvalidOperationException)
+		{
+		}
+		catch (JSException)
+		{
+		}
+	}
+
+	private bool CanUseJavaScript => _browserRendered && !_disposed;
+
+	private void DismissCache() => CacheAvailable = false;
+
+	private void ClearMessage() => ErrorText = string.Empty;
+
+	private void ShowError(string message, Exception ex)
+	{
+		ErrorText = $"{message}: {ex.Message}";
+		StatusText = "Ошибка операции";
+	}
+
+	public async ValueTask DisposeAsync()
+	{
+		_disposed = true;
+		try
+		{
+			if (_browserRendered)
+			{
+				await JS.InvokeVoidAsync("localTextEditor.setBeforeUnloadWarning", false);
+				await JS.InvokeVoidAsync("localTextEditor.unregisterKeyboardShortcuts");
+			}
+		}
+		catch (JSDisconnectedException)
+		{
+		}
+		catch (InvalidOperationException)
+		{
+		}
+		catch (JSException)
+		{
+		}
+
+		_cacheDebounceCts?.Cancel();
+		_cacheDebounceCts?.Dispose();
+		StopExternalCheck();
+		_dotNetReference?.Dispose();
+	}
+
+	private enum PendingAction
+	{
+		None,
+		Open,
+		NewDocument,
+		RestoreCache
+	}
+
+	private sealed class EditorSettings
+	{
+		public string FontFamily { get; set; } = "Consolas, 'Courier New', monospace";
+		public string FontSize { get; set; } = "16px";
+		public string TextAlignment { get; set; } = "left";
+		public bool WordWrap { get; set; } = true;
+	}
+
+	private sealed class FileData
+	{
+		public string Name { get; set; } = string.Empty;
+		public string Text { get; set; } = string.Empty;
+	}
+}

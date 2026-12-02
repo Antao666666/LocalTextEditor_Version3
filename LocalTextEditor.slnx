@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="LocalTextEditor.Core/LocalTextEditor.Core.csproj" />
+  <Project Path="LocalTextEditor.csproj">
+    <Build Solution="Debug|*" Project="false" />
+  </Project>
+  <Project Path="LocalTextEditor.Web/LocalTextEditor.Web.csproj" />
+</Solution>
